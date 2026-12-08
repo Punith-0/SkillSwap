@@ -163,7 +163,7 @@ app.get("/api/dashboard", async (req, res) => {
     [uid],
   );
   const [stats] = await rows(
-    "SELECT COUNT(*) AS total,SUM(s.status='COMPLETED') AS completed,SUM(s.status='CONFIRMED') AS upcoming,SUM(s.status='PENDING' AND o.teacher_id=?) AS requests FROM sessions s JOIN availability_slots a ON a.id=s.slot_id JOIN offers o ON o.id=a.offer_id WHERE s.learner_id=? OR o.teacher_id=?",
+    "SELECT COUNT(*) AS total,COUNT(*) FILTER (WHERE s.status='COMPLETED') AS completed,COUNT(*) FILTER (WHERE s.status='CONFIRMED') AS upcoming,COUNT(*) FILTER (WHERE s.status='PENDING' AND o.teacher_id=?) AS requests FROM sessions s JOIN availability_slots a ON a.id=s.slot_id JOIN offers o ON o.id=a.offer_id WHERE s.learner_id=? OR o.teacher_id=?",
     [uid, uid, uid],
   );
   res.json({ wallet, stats, challenge:req.learningChallenge });
