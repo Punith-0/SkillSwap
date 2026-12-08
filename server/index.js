@@ -174,7 +174,7 @@ app.get("/api/offers", async (req, res) => {
     mode = String(req.query.mode || ""),
     page = Math.max(0, Math.min(10000, Number.parseInt(req.query.page) || 0));
   const data = await rows(
-    `SELECT o.*,sk.name,sk.category,u.display_name,u.department,u.is_demo,MIN(a.start_at) AS next_slot,(SELECT AVG(r.rating) FROM reviews r JOIN sessions ss ON ss.id=r.session_id JOIN availability_slots aa ON aa.id=ss.slot_id WHERE aa.offer_id=o.id) AS rating FROM offers o JOIN skills sk ON sk.id=o.skill_id JOIN users u ON u.id=o.teacher_id JOIN availability_slots a ON a.offer_id=o.id AND a.status='AVAILABLE' AND a.start_at>CURRENT_TIMESTAMP WHERE o.active=1 AND u.active=1 AND (sk.name LIKE ? OR u.display_name LIKE ?) AND (?='' OR sk.category=?) AND (?='' OR o.mode=?) GROUP BY o.id,sk.name,sk.category,u.display_name,u.department,u.is_demo ORDER BY next_slot LIMIT 12 OFFSET ${page * 12}`,
+    `SELECT o.*,sk.name,sk.category,u.display_name,u.department,u.is_demo,MIN(a.start_at) AS next_slot,(SELECT AVG(r.rating) FROM reviews r JOIN sessions ss ON ss.id=r.session_id JOIN availability_slots aa ON aa.id=ss.slot_id WHERE aa.offer_id=o.id) AS rating FROM offers o JOIN skills sk ON sk.id=o.skill_id JOIN users u ON u.id=o.teacher_id JOIN availability_slots a ON a.offer_id=o.id AND a.status='AVAILABLE' AND a.start_at>CURRENT_TIMESTAMP WHERE o.active=1 AND u.active=1 AND (sk.name ILIKE ? OR u.display_name ILIKE ?) AND (?='' OR sk.category=?) AND (?='' OR o.mode=?) GROUP BY o.id,sk.name,sk.category,u.display_name,u.department,u.is_demo ORDER BY next_slot LIMIT 12 OFFSET ${page * 12}`,
     ["%" + q + "%", "%" + q + "%", category, category, mode, mode],
   );
   res.json(data);
