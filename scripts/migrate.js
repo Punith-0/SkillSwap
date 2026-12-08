@@ -1,32 +1,15 @@
-import { readFile, readdir } from "node:fs/promises";
-import { pool, rows } from "../server/db.js";
+import { readFile, readdir } from 'node:fs/promises';
+import { pool } from '../server/db.js';
+const c=await pool.connect();
 try {
-  await rows(
-    "CREATE TABLE IF NOT EXISTS schema_migrations(version VARCHAR(100) PRIMARY KEY,applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP)",
-  );
-  for (const file of (await readdir(new URL("../sql/", import.meta.url)))
-    .filter((n) => n.endsWith(".sql"))
-    .sort()) {
-    if (
-      (
-        await rows("SELECT version FROM schema_migrations WHERE version=?", [
-          file,
-        ])
-      ).length
-    )
-      continue;
-    const sql = await readFile(
-      new URL("../sql/" + file, import.meta.url),
-      "utf8",
-    );
-    for (const statement of sql
-      .split(";")
-      .map((s) => s.trim())
-      .filter(Boolean))
-      await rows(statement);
-    await rows("INSERT INTO schema_migrations(version) VALUES(?)", [file]);
-    console.log("Applied", file);
-  }
-} finally {
-  await pool.end();
-}
+ await c.query('BEGIN');
+ await c.query('SELECT pg_advisory_xact_lock(718401)');
+ const existing=await c.query("SELECT to_regclass('skillswap_candidate.users') AS users");
+ if(!existing.rows[0].users) {
+   await c.query(await readFile(new URL('../sql/postgres/001-baseline.sql',import.meta.url),'utf8'));
+ }
+ await c.query('CREATE TABLE IF NOT EXISTS schema_migrations(version varchar(100) PRIMARY KEY,applied_at timestamp DEFAULT CURRENT_TIMESTAMP)');
+ await c.query("INSERT INTO schema_migrations(version) VALUES('postgres-001-baseline') ON CONFLICT DO NOTHING");
+ await c.query('COMMIT');
+ console.log('PostgreSQL schema ready');
+} catch(e) {await c.query('ROLLBACK');throw e;} finally {c.release();await pool.end();}

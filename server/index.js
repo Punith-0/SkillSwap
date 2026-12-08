@@ -67,13 +67,13 @@ app.use(
 app.get("/health", async (req, res) => {
   try {
     await rows("SELECT 1");
-    res.json({ ok: true });
+    res.json({ ok: true, database: "postgresql" });
   } catch {
     res
       .status(503)
       .json({
         ok: false,
-        message: "MySQL is not configured. Run the local setup script.",
+        message: "Database connection unavailable.",
       });
   }
 });
@@ -174,7 +174,7 @@ app.get("/api/offers", async (req, res) => {
     mode = String(req.query.mode || ""),
     page = Math.max(0, Math.min(10000, Number.parseInt(req.query.page) || 0));
   const data = await rows(
-    `SELECT o.*,sk.name,sk.category,u.display_name,u.department,u.is_demo,MIN(a.start_at) AS next_slot,(SELECT AVG(r.rating) FROM reviews r JOIN sessions ss ON ss.id=r.session_id JOIN availability_slots aa ON aa.id=ss.slot_id WHERE aa.offer_id=o.id) AS rating FROM offers o JOIN skills sk ON sk.id=o.skill_id JOIN users u ON u.id=o.teacher_id JOIN availability_slots a ON a.offer_id=o.id AND a.status='AVAILABLE' AND a.start_at>UTC_TIMESTAMP() WHERE o.active=1 AND u.active=1 AND (sk.name LIKE ? OR u.display_name LIKE ?) AND (?='' OR sk.category=?) AND (?='' OR o.mode=?) GROUP BY o.id,sk.name,sk.category,u.display_name,u.department,u.is_demo ORDER BY next_slot LIMIT 12 OFFSET ${page * 12}`,
+    `SELECT o.*,sk.name,sk.category,u.display_name,u.department,u.is_demo,MIN(a.start_at) AS next_slot,(SELECT AVG(r.rating) FROM reviews r JOIN sessions ss ON ss.id=r.session_id JOIN availability_slots aa ON aa.id=ss.slot_id WHERE aa.offer_id=o.id) AS rating FROM offers o JOIN skills sk ON sk.id=o.skill_id JOIN users u ON u.id=o.teacher_id JOIN availability_slots a ON a.offer_id=o.id AND a.status='AVAILABLE' AND a.start_at>CURRENT_TIMESTAMP WHERE o.active=1 AND u.active=1 AND (sk.name LIKE ? OR u.display_name LIKE ?) AND (?='' OR sk.category=?) AND (?='' OR o.mode=?) GROUP BY o.id,sk.name,sk.category,u.display_name,u.department,u.is_demo ORDER BY next_slot LIMIT 12 OFFSET ${page * 12}`,
     ["%" + q + "%", "%" + q + "%", category, category, mode, mode],
   );
   res.json(data);
@@ -190,7 +190,7 @@ app.get("/api/offers/mine", async (req, res) =>
 app.get("/api/offers/:id/slots", async (req, res) =>
   res.json(
     await rows(
-      "SELECT a.id,a.start_at,a.end_at FROM availability_slots a JOIN offers o ON o.id=a.offer_id JOIN users u ON u.id=o.teacher_id WHERE a.offer_id=? AND a.status='AVAILABLE' AND a.start_at>UTC_TIMESTAMP() AND o.active=1 AND u.active=1 ORDER BY a.start_at LIMIT 60",
+      "SELECT a.id,a.start_at,a.end_at FROM availability_slots a JOIN offers o ON o.id=a.offer_id JOIN users u ON u.id=o.teacher_id WHERE a.offer_id=? AND a.status='AVAILABLE' AND a.start_at>CURRENT_TIMESTAMP AND o.active=1 AND u.active=1 ORDER BY a.start_at LIMIT 60",
       [id(req.params.id)],
     ),
   ),
@@ -200,13 +200,13 @@ app.post("/api/offers", async (req, res) => {
   const result = await transaction(async (c) => {
     await lockUsers(c, [req.session.user_id]);
     await rows(
-      "INSERT IGNORE INTO skills(name,category) VALUES(?,?)",
+      "INSERT INTO skills(name,category) VALUES(?,?) ON CONFLICT DO NOTHING",
       [d.name, d.category],
       c,
     );
     const [sk] = await rows("SELECT id FROM skills WHERE name=?", [d.name], c);
     return rows(
-      "INSERT INTO offers(teacher_id,skill_id,level,mode,description) VALUES(?,?,?,?,?)",
+      "INSERT INTO offers(teacher_id,skill_id,level,mode,description) VALUES(?,?,?,?,?) RETURNING id",
       [req.session.user_id, sk.id, d.level, d.mode, d.description],
       c,
     );
@@ -273,7 +273,7 @@ app.post("/api/offers/:id/slots", async (req, res) => {
       409,
     );
     await rows(
-      "INSERT INTO availability_slots(offer_id,start_at,end_at) VALUES(?,?,?)",
+      "INSERT INTO availability_slots(offer_id,start_at,end_at) VALUES(?,?,?) RETURNING id",
       [o.id, utc(start), utc(end)],
       c,
     );
@@ -283,7 +283,7 @@ app.post("/api/offers/:id/slots", async (req, res) => {
 app.get("/api/sessions", async (req, res) =>
   res.json(
     await rows(
-      `SELECT s.*,a.start_at,a.end_at,o.teacher_id,sk.name,sk.category,teacher.display_name AS teacher_name,learner.display_name AS learner_name,r.rating,(SELECT COUNT(*) FROM completion_confirmations c WHERE c.session_id=s.id) AS confirmations,(SELECT COUNT(*) FROM completion_confirmations c WHERE c.session_id=s.id AND c.user_id=?) AS my_confirmation,(s.status='CONFIRMED' AND a.end_at<DATE_SUB(UTC_TIMESTAMP(),INTERVAL 48 HOUR)) AS stalled FROM sessions s JOIN availability_slots a ON a.id=s.slot_id JOIN offers o ON o.id=a.offer_id JOIN skills sk ON sk.id=o.skill_id JOIN users teacher ON teacher.id=o.teacher_id JOIN users learner ON learner.id=s.learner_id LEFT JOIN reviews r ON r.session_id=s.id WHERE s.learner_id=? OR o.teacher_id=? ORDER BY a.start_at DESC LIMIT 100`,
+      `SELECT s.*,a.start_at,a.end_at,o.teacher_id,sk.name,sk.category,teacher.display_name AS teacher_name,learner.display_name AS learner_name,r.rating,(SELECT COUNT(*) FROM completion_confirmations c WHERE c.session_id=s.id) AS confirmations,(SELECT COUNT(*) FROM completion_confirmations c WHERE c.session_id=s.id AND c.user_id=?) AS my_confirmation,(s.status='CONFIRMED' AND a.end_at<(CURRENT_TIMESTAMP - make_interval(hours => 48))) AS stalled FROM sessions s JOIN availability_slots a ON a.id=s.slot_id JOIN offers o ON o.id=a.offer_id JOIN skills sk ON sk.id=o.skill_id JOIN users teacher ON teacher.id=o.teacher_id JOIN users learner ON learner.id=s.learner_id LEFT JOIN reviews r ON r.session_id=s.id WHERE s.learner_id=? OR o.teacher_id=? ORDER BY a.start_at DESC LIMIT 100`,
       [req.session.user_id, req.session.user_id, req.session.user_id],
     ),
   ),
@@ -351,7 +351,7 @@ app.get('/api/admin/logs',async(req,res)=>{
   const end=req.query.end?z.string().date().parse(req.query.end):'2100-01-01';
   const action=String(req.query.action||'').slice(0,100);
   const offset=Math.max(0,Number.parseInt(req.query.offset)||0);
-  res.json(await rows(`SELECT a.id,a.created_at AS at,u.email AS actor,a.action,a.entity_type,a.entity_id,a.details FROM audit_events a LEFT JOIN users u ON u.id=a.actor_id WHERE a.created_at>=? AND a.created_at<DATE_ADD(?,INTERVAL 1 DAY) AND (?='' OR a.action LIKE ?) ORDER BY a.id LIMIT 1000 OFFSET ${offset}`,[start,end,action,'%'+action+'%']));
+  res.json(await rows(`SELECT a.id,a.created_at AS at,u.email AS actor,a.action,a.entity_type,a.entity_id,a.details FROM audit_events a LEFT JOIN users u ON u.id=a.actor_id WHERE a.created_at>=? AND a.created_at<(?::timestamp + make_interval(days => 1)) AND (?='' OR a.action LIKE ?) ORDER BY a.id LIMIT 1000 OFFSET ${offset}`,[start,end,action,'%'+action+'%']));
 });
 app.get("/api/admin/reports", async (req, res) =>
   res.json({
@@ -368,7 +368,7 @@ app.get("/api/admin/reports", async (req, res) =>
       "SELECT d.*,sk.name FROM disputes d JOIN sessions s ON s.id=d.session_id JOIN availability_slots a ON a.id=s.slot_id JOIN offers o ON o.id=a.offer_id JOIN skills sk ON sk.id=o.skill_id ORDER BY d.id DESC LIMIT 100",
     ),
     stalled: await rows(
-      "SELECT s.id,s.status,s.learner_id,a.start_at,a.end_at,teacher.display_name AS teacher_name,learner.display_name AS learner_name,sk.name AS skill_name FROM sessions s JOIN availability_slots a ON a.id=s.slot_id JOIN offers o ON o.id=a.offer_id JOIN skills sk ON sk.id=o.skill_id JOIN users teacher ON teacher.id=o.teacher_id JOIN users learner ON learner.id=s.learner_id WHERE s.status='CONFIRMED' AND a.start_at<UTC_TIMESTAMP() ORDER BY a.start_at LIMIT 200",
+      "SELECT s.id,s.status,s.learner_id,a.start_at,a.end_at,teacher.display_name AS teacher_name,learner.display_name AS learner_name,sk.name AS skill_name FROM sessions s JOIN availability_slots a ON a.id=s.slot_id JOIN offers o ON o.id=a.offer_id JOIN skills sk ON sk.id=o.skill_id JOIN users teacher ON teacher.id=o.teacher_id JOIN users learner ON learner.id=s.learner_id WHERE s.status='CONFIRMED' AND a.start_at<CURRENT_TIMESTAMP ORDER BY a.start_at LIMIT 200",
     ),
     audit: await rows("SELECT * FROM audit_events ORDER BY id DESC LIMIT 100"),
     reconciliation: await rows(
@@ -429,7 +429,7 @@ app.use((error, req, res, next) => {
   const status =
     error instanceof ZodError
       ? 400
-      : error.status || (error.code === "ER_DUP_ENTRY" ? 409 : 503);
+      : error.status || (error.code === "23505" ? 409 : 503);
   res
     .status(status)
     .json({
@@ -438,13 +438,13 @@ app.use((error, req, res, next) => {
           ? "Check the form values and try again"
           : error instanceof Problem
             ? error.message
-            : error.code === "ER_DUP_ENTRY"
+            : error.code === "23505"
               ? "This record already exists. Refresh and try again."
               : "Service unavailable. Check database setup or retry shortly.",
     });
 });
 const host = demo ? "127.0.0.1" : "0.0.0.0";
-const expireChallenges=()=>rows("UPDATE learning_challenges SET status='OVERDUE' WHERE status='OPEN' AND due_at<=UTC_TIMESTAMP()").catch(()=>console.error('Challenge deadline sweep unavailable; request-time enforcement remains active.'));
+const expireChallenges=()=>rows("UPDATE learning_challenges SET status='OVERDUE' WHERE status='OPEN' AND due_at<=CURRENT_TIMESTAMP").catch(()=>console.error('Challenge deadline sweep unavailable; request-time enforcement remains active.'));
 expireChallenges();setInterval(expireChallenges,60000).unref();
 app.listen(Number(process.env.PORT || 8790), host, () =>
   console.log(

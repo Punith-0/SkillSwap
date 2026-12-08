@@ -13,8 +13,7 @@ export const origin = process.env.PUBLIC_ORIGIN || "http://127.0.0.1:8790";
 export function checkConfig() {
   requireThat(process.env.NODE_ENV !== 'production' || !demo,'LOCAL_DEMO must be false in production',500);
   if(process.env.NODE_ENV==='production'){
-    for(const k of ['MYSQL_HOST','MYSQL_DATABASE','MYSQL_USER','MYSQL_PASSWORD']) requireThat(process.env[k],`Missing ${k}`,500);
-    requireThat(process.env.MYSQL_SSL==='true','MYSQL_SSL=true is required for production database connections',500);
+    for(const k of ['SKILLSWAP_POSTGRES_URL','SKILLSWAP_POSTGRES_CA']) requireThat(process.env[k],`Missing ${k}`,500);
     requireThat(process.env.PUBLIC_ORIGIN,'Set PUBLIC_ORIGIN to the production HTTPS URL',500);
   }
   requireThat(
@@ -72,7 +71,7 @@ export async function sessionMiddleware(req, res, next) {
       s = token
         ? (
             await rows(
-              "SELECT s.*,u.email,u.display_name,u.role,u.active FROM web_sessions s LEFT JOIN users u ON u.id=s.user_id WHERE token_hash=? AND expires_at>UTC_TIMESTAMP()",
+              "SELECT s.*,u.email,u.display_name,u.role,u.active FROM web_sessions s LEFT JOIN users u ON u.id=s.user_id WHERE token_hash=? AND expires_at>CURRENT_TIMESTAMP",
               [hash(token)],
             )
           )[0]
@@ -125,12 +124,12 @@ export async function rateLimit(label, limit, seconds) {
   await transaction(async (c) => {
     const key = hash(label);
     await rows(
-      "INSERT IGNORE INTO rate_limits(bucket,hits,reset_at) VALUES(?,0,?)",
+      "INSERT INTO rate_limits(bucket,hits,reset_at) VALUES(?,0,?) ON CONFLICT DO NOTHING",
       [key, utc(Date.now() + seconds * 1000)],
       c,
     );
     const [r] = await rows(
-      "SELECT *,reset_at<=UTC_TIMESTAMP() AS expired FROM rate_limits WHERE bucket=? FOR UPDATE",
+      "SELECT *,reset_at<=CURRENT_TIMESTAMP AS expired FROM rate_limits WHERE bucket=? FOR UPDATE",
       [key],
       c,
     );
@@ -186,7 +185,7 @@ export async function verifyCaptcha(token) {
       hash(token),
     ]);
   } catch (e) {
-    if (e.code === "ER_DUP_ENTRY")
+    if (e.code === "23505")
       throw new Problem("Robot check already used. Please retry.");
     throw e;
   }
@@ -208,7 +207,7 @@ export async function createAccount(c, email, profile) {
   requireThat(profile?.display_name, "Register your profile first");
   const role = email === process.env.OWNER_EMAIL ? "admin" : "student";
   const result = await rows(
-    "INSERT INTO users(email,display_name,department,role) VALUES(?,?,?,?)",
+    "INSERT INTO users(email,display_name,department,role) VALUES(?,?,?,?) RETURNING id",
     [email, profile.display_name, profile.department || "", role],
     c,
   );
@@ -304,7 +303,7 @@ export async function verifyOtp(req, res) {
   let userId, error;
   await transaction(async (c) => {
     const [o] = await rows(
-      "SELECT *,expires_at<=UTC_TIMESTAMP() AS expired FROM otp_challenges WHERE id=? FOR UPDATE",
+      "SELECT *,expires_at<=CURRENT_TIMESTAMP AS expired FROM otp_challenges WHERE id=? FOR UPDATE",
       [challenge_id],
       c,
     );

@@ -4,13 +4,13 @@ import {rows,transaction,requireThat,utc} from './db.js';
 import {administrator} from './auth.js';
 export const challenges=express.Router();
 export async function ensureChallenge(c,uid){
-  await rows(`INSERT IGNORE INTO learning_challenges(user_id,title,due_at) SELECT u.id,'Teach one useful idea in a 60–120 second video',DATE_ADD(UTC_TIMESTAMP(),INTERVAL 72 HOUR) FROM users u JOIN wallets w ON w.user_id=u.id WHERE u.id=? AND u.role<>'admin' AND u.onboarded=1 AND w.balance=0 AND ((u.is_demo=1 AND u.email LIKE '%@skillswap.example') OR (EXISTS(SELECT 1 FROM credit_transfers t WHERE t.payer_id=u.id AND t.type='SETTLEMENT') AND NOT EXISTS(SELECT 1 FROM credit_transfers t WHERE t.payee_id=u.id AND t.type='SETTLEMENT')))`,[uid],c);
+  await rows(`INSERT INTO learning_challenges(user_id,title,due_at) SELECT u.id,'Teach one useful idea in a 60–120 second video',(CURRENT_TIMESTAMP + make_interval(hours => 72)) FROM users u JOIN wallets w ON w.user_id=u.id WHERE u.id=? AND u.role<>'admin' AND u.onboarded=1 AND w.balance=0 AND ((u.is_demo=1 AND u.email LIKE '%@skillswap.example') OR (EXISTS(SELECT 1 FROM credit_transfers t WHERE t.payer_id=u.id AND t.type='SETTLEMENT') AND NOT EXISTS(SELECT 1 FROM credit_transfers t WHERE t.payee_id=u.id AND t.type='SETTLEMENT'))) ON CONFLICT DO NOTHING`,[uid],c);
 }
 export async function refreshChallenge(uid){
  return transaction(async c=>{
   await rows('SELECT id FROM users WHERE id=? FOR UPDATE',[uid],c);
   await ensureChallenge(c,uid);
-  await rows("UPDATE learning_challenges SET status='OVERDUE' WHERE user_id=? AND status='OPEN' AND due_at<=UTC_TIMESTAMP()",[uid],c);
+  await rows("UPDATE learning_challenges SET status='OVERDUE' WHERE user_id=? AND status='OPEN' AND due_at<=CURRENT_TIMESTAMP",[uid],c);
   return (await rows('SELECT * FROM learning_challenges WHERE user_id=?',[uid],c))[0]||null;
  });
 }
@@ -30,11 +30,11 @@ challenges.post('/challenges/:id/submit',async(req,res)=>{
  requireThat(bytes.length>=16&&bytes.length<=12*1024*1024,'Use an MP4/WebM video up to 12 MB');
  requireThat(d.mime==='video/mp4'?bytes.subarray(4,8).toString()==='ftyp':bytes.subarray(0,4).equals(Buffer.from([26,69,223,163])),'This file is not a supported video');
  await transaction(async c=>{
-  const [ch]=await rows('SELECT *,due_at<=UTC_TIMESTAMP() AS late FROM learning_challenges WHERE id=? FOR UPDATE',[id],c);
+  const [ch]=await rows('SELECT *,due_at<=CURRENT_TIMESTAMP AS late FROM learning_challenges WHERE id=? FOR UPDATE',[id],c);
   requireThat(ch?.user_id===req.session.user_id,'Challenge unavailable',404);
   requireThat(['OPEN','OVERDUE'].includes(ch.status),'This challenge has already been submitted or resolved',409);
-  await rows('INSERT INTO challenge_videos VALUES(?,?,?) ON DUPLICATE KEY UPDATE mime=VALUES(mime),content=VALUES(content)',[id,d.mime,bytes],c);
-  await rows("UPDATE learning_challenges SET status=IF(?,'OVERDUE','SUBMITTED'),submitted_at=UTC_TIMESTAMP() WHERE id=?",[!!ch.late,id],c);
+  await rows('INSERT INTO challenge_videos VALUES(?,?,?) ON CONFLICT (challenge_id) DO UPDATE SET mime=EXCLUDED.mime,content=EXCLUDED.content',[id,d.mime,bytes],c);
+  await rows("UPDATE learning_challenges SET status=CASE WHEN ? THEN 'OVERDUE' ELSE 'SUBMITTED' END,submitted_at=CURRENT_TIMESTAMP WHERE id=?",[!!ch.late,id],c);
   await rows("INSERT INTO audit_events(actor_id,action,entity_type,entity_id,details) VALUES(?,'challenge.submitted','challenge',?,?)",[req.session.user_id,id,JSON.stringify({late:!!ch.late})],c);
  });res.json({ok:true});
 });

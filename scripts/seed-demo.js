@@ -68,13 +68,13 @@ try {
       });
       await rows("UPDATE users SET age=21,college='Demo Campus',study_year='Year 3',interests=?,learning_goals=?,bio='Fictional profile for local testing.',onboarded=1,is_demo=1 WHERE id=?",[cat,skill,u.id],c);
       await rows(
-        "INSERT IGNORE INTO skills(name,category) VALUES(?,?)",
+        "INSERT INTO skills(name,category) VALUES(?,?) ON CONFLICT DO NOTHING",
         [skill, cat],
         c,
       );
       const [s] = await rows("SELECT id FROM skills WHERE name=?", [skill], c);
       await rows(
-        "INSERT IGNORE INTO offers(teacher_id,skill_id,level,mode,description) VALUES(?,?,'Beginner',?,?)",
+        "INSERT INTO offers(teacher_id,skill_id,level,mode,description) VALUES(?,?,'Beginner',?,?) ON CONFLICT DO NOTHING RETURNING id",
         [u.id, s.id, mode, description],
         c,
       );
@@ -84,7 +84,7 @@ try {
         c,
       );
       const [n] = await rows(
-        "SELECT COUNT(*) AS n FROM availability_slots WHERE offer_id=? AND start_at>UTC_TIMESTAMP()",
+        "SELECT COUNT(*) AS n FROM availability_slots WHERE offer_id=? AND start_at>CURRENT_TIMESTAMP",
         [o.id],
         c,
       );

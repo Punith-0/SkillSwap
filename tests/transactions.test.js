@@ -23,18 +23,18 @@ async function fixture() {
       ids.push(u.id);
     }
     const sk = await rows(
-      "INSERT INTO skills(name,category) VALUES(?,?)",
+      "INSERT INTO skills(name,category) VALUES(?,?) RETURNING id",
       ["Test " + tag, "Technology"],
       c,
     );
     skills.push(sk.insertId);
     const o = await rows(
-      "INSERT INTO offers(teacher_id,skill_id,level,mode,description) VALUES(?,?,'Beginner','Online','Isolated test offer')",
+      "INSERT INTO offers(teacher_id,skill_id,level,mode,description) VALUES(?,?,'Beginner','Online','Isolated test offer') RETURNING id",
       [ids[0], sk.insertId],
       c,
     );
     const s = await rows(
-      "INSERT INTO availability_slots(offer_id,start_at,end_at) VALUES(?,?,?)",
+      "INSERT INTO availability_slots(offer_id,start_at,end_at) VALUES(?,?,?) RETURNING id",
       [o.insertId, utc(Date.now() + 86400000), utc(Date.now() + 90000000)],
       c,
     );
@@ -126,7 +126,7 @@ test("one available credit cannot fund two nonoverlapping accepted requests", as
   const f = await fixture();
   await rows("UPDATE wallets SET held_balance=2 WHERE user_id=?", [f.a]);
   const slot2 = await rows(
-    "INSERT INTO availability_slots(offer_id,start_at,end_at) VALUES(?,?,?)",
+    "INSERT INTO availability_slots(offer_id,start_at,end_at) VALUES(?,?,?) RETURNING id",
     [f.offer, utc(Date.now() + 172800000), utc(Date.now() + 176400000)],
   );
   const a = await requestSession(f.a, f.slot),
@@ -174,15 +174,15 @@ test('third settled learning credit starts one 72-hour challenge; deadline gates
  const f=await fixture();await rows('UPDATE users SET onboarded=1 WHERE id=?',[f.a]);
  assert.equal(await refreshChallenge(f.a),null);
  for(let i=0;i<3;i++){
-  const slot=await rows('INSERT INTO availability_slots(offer_id,start_at,end_at) VALUES(?,?,?)',[f.offer,utc(Date.now()+(i+2)*86400000),utc(Date.now()+(i+2)*86400000+3600000)]);
+  const slot=await rows('INSERT INTO availability_slots(offer_id,start_at,end_at) VALUES(?,?,?) RETURNING id',[f.offer,utc(Date.now()+(i+2)*86400000),utc(Date.now()+(i+2)*86400000+3600000)]);
   const session=await requestSession(f.a,slot.insertId);await actSession(f.teacher,session.id,'accept',{location:'Test room'});
   await rows('UPDATE availability_slots SET start_at=?,end_at=? WHERE id=?',[utc(Date.now()-7200000),utc(Date.now()-3600000),slot.insertId]);
   await actSession(f.a,session.id,'confirm');await actSession(f.teacher,session.id,'confirm');
  }
- const [created]=await rows('SELECT *,TIMESTAMPDIFF(SECOND,UTC_TIMESTAMP(),due_at) remaining FROM learning_challenges WHERE user_id=?',[f.a]);
+ const [created]=await rows('SELECT *,EXTRACT(EPOCH FROM (due_at-CURRENT_TIMESTAMP)) remaining FROM learning_challenges WHERE user_id=?',[f.a]);
  assert.equal(created.status,'OPEN');assert.ok(created.remaining>259180&&created.remaining<=259200);
  assert.equal((await refreshChallenge(f.a)).id,created.id);
- await rows("UPDATE learning_challenges SET due_at=DATE_SUB(UTC_TIMESTAMP(),INTERVAL 1 SECOND) WHERE id=?",[created.id]);
+ await rows("UPDATE learning_challenges SET due_at=(CURRENT_TIMESTAMP - make_interval(secs => 1)) WHERE id=?",[created.id]);
  await assert.rejects(challengeGate({session:{user_id:f.a,role:'member'},path:'/offers'},{},()=>{}),e=>e.status===423);
  let allowed=false;await challengeGate({session:{user_id:f.a,role:'member'},path:'/challenges'},{},()=>{allowed=true});assert.equal(allowed,true);
  await rows("UPDATE learning_challenges SET status='SUBMITTED' WHERE id=?",[created.id]);
@@ -212,7 +212,7 @@ after(async () => {
         await rows(`DELETE FROM sessions WHERE id IN (${sm})`, si);
       }
       await rows(
-        `DELETE a FROM availability_slots a JOIN offers o ON o.id=a.offer_id WHERE o.teacher_id IN (${marks})`,
+        `DELETE FROM availability_slots a USING offers o WHERE o.id=a.offer_id AND o.teacher_id IN (${marks})`,
         users,
       );
       await rows(`DELETE FROM offers WHERE teacher_id IN (${marks})`, users);
@@ -224,7 +224,7 @@ after(async () => {
         `DELETE FROM credit_transfers WHERE payee_id IN (${marks})`,
         users,
       );
-      await rows(`DELETE v FROM challenge_videos v JOIN learning_challenges c ON c.id=v.challenge_id WHERE c.user_id IN (${marks})`,users);
+      await rows(`DELETE FROM challenge_videos v USING learning_challenges c WHERE c.id=v.challenge_id AND c.user_id IN (${marks})`,users);
       await rows(`DELETE FROM learning_challenges WHERE user_id IN (${marks})`,users);
       await rows(`DELETE FROM wallets WHERE user_id IN (${marks})`, users);
       await rows(`DELETE FROM users WHERE id IN (${marks})`, users);

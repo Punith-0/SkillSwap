@@ -51,7 +51,7 @@ export async function requestSession(actor, slotId) {
       409,
     );
     const result = await rows(
-      "INSERT INTO sessions(slot_id,learner_id) VALUES(?,?)",
+      "INSERT INTO sessions(slot_id,learner_id) VALUES(?,?) RETURNING id",
       [slotId, actor],
       c,
     );
@@ -115,7 +115,7 @@ async function release(c, s, actor) {
     );
   await rows("UPDATE sessions SET status='CANCELLED' WHERE id=?", [s.id], c);
   await rows(
-    "UPDATE availability_slots a JOIN offers o ON o.id=a.offer_id SET a.status=IF(a.start_at>UTC_TIMESTAMP() AND o.active=1,'AVAILABLE','CLOSED') WHERE a.id=?",
+    "UPDATE availability_slots a SET status=CASE WHEN a.start_at>CURRENT_TIMESTAMP AND o.active=1 THEN 'AVAILABLE' ELSE 'CLOSED' END FROM offers o WHERE o.id=a.offer_id AND a.id=?",
     [s.slot_id],
     c,
   );
@@ -241,7 +241,7 @@ export async function actSession(actor, id, action, data = {}) {
         409,
       );
       await rows(
-        "INSERT IGNORE INTO completion_confirmations(session_id,user_id) VALUES(?,?)",
+        "INSERT INTO completion_confirmations(session_id,user_id) VALUES(?,?) ON CONFLICT DO NOTHING",
         [id, actor],
         c,
       );
@@ -310,7 +310,7 @@ export async function resolveDispute(actor, id, decision, reason) {
     if (decision === "SETTLE") await settle(c, s, actor);
     else await release(c, s, actor);
     await rows(
-      "UPDATE disputes SET status='RESOLVED',decision=?,admin_reason=?,resolved_by=?,resolved_at=UTC_TIMESTAMP() WHERE session_id=?",
+      "UPDATE disputes SET status='RESOLVED',decision=?,admin_reason=?,resolved_by=?,resolved_at=CURRENT_TIMESTAMP WHERE session_id=?",
       [decision, reason.trim(), actor, id],
       c,
     );

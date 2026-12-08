@@ -117,7 +117,7 @@ githubRouter.get("/callback", async (req, res) => {
   );
   await transaction(async (c) => {
     const [s] = await rows(
-      "SELECT * FROM github_oauth_states WHERE state_hash=? AND expires_at>UTC_TIMESTAMP() FOR UPDATE",
+      "SELECT * FROM github_oauth_states WHERE state_hash=? AND expires_at>CURRENT_TIMESTAMP FOR UPDATE",
       [hash(req.query.state)],
       c,
     );
@@ -152,7 +152,7 @@ githubRouter.get("/callback", async (req, res) => {
   requireThat(token, "GitHub connection failed", 502);
   const u = await github("/user", token);
   await rows(
-    "INSERT INTO github_connections(user_id,login,encrypted_token) VALUES(?,?,?) ON DUPLICATE KEY UPDATE login=VALUES(login),encrypted_token=VALUES(encrypted_token)",
+    "INSERT INTO github_connections(user_id,login,encrypted_token) VALUES(?,?,?) ON CONFLICT (user_id) DO UPDATE SET login=EXCLUDED.login,encrypted_token=EXCLUDED.encrypted_token",
     [req.session.user_id, u.login, encrypt(token)],
   );
   res.redirect("/?view=github");
@@ -225,7 +225,7 @@ githubRouter.post("/import", async (req, res) => {
   }
   const manifest = projectManifest.parse(value);
   await rows(
-    "INSERT INTO project_imports(owner_id,repo,sha,manifest) VALUES(?,?,?,?) ON DUPLICATE KEY UPDATE sha=VALUES(sha),manifest=VALUES(manifest),status='VALIDATED'",
+    "INSERT INTO project_imports(owner_id,repo,sha,manifest) VALUES(?,?,?,?) ON CONFLICT (repo) DO UPDATE SET sha=EXCLUDED.sha,manifest=EXCLUDED.manifest,status='VALIDATED'",
     [req.session.user_id, repo, commit.sha, JSON.stringify(manifest)],
   );
   res.json({

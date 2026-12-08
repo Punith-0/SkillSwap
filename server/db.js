@@ -1,23 +1,20 @@
 import "dotenv/config";
-import mysql from "mysql2/promise";
-export const pool = mysql.createPool({
-  host: process.env.MYSQL_HOST || "127.0.0.1",
-  port: Number(process.env.MYSQL_PORT || 3306),
-  user: process.env.MYSQL_USER || "skillswap_app",
-  password: process.env.MYSQL_PASSWORD,
-  database: process.env.MYSQL_DATABASE || "skillswap",
-  connectionLimit: 8,
-  timezone: "Z",
-  dateStrings: true,
-  decimalNumbers: true,
-  multipleStatements: false,
-  ...(process.env.MYSQL_SSL === 'true' ? {ssl: {
-    rejectUnauthorized: true,
-    ...(process.env.MYSQL_SSL_CA ? {ca: process.env.MYSQL_SSL_CA.replace(/\\n/g, '\n')} : {})
-  }} : {}),
-});
-export const rows = async (sql, params = [], db = pool) =>
-  (await db.execute(sql, params))[0];
+import pg from "pg";
+import { createPostgresPool } from "./postgres.js";
+
+pg.types.setTypeParser(20, value => Number(value));
+pg.types.setTypeParser(1700, value => Number(value));
+pg.types.setTypeParser(1114, value => value);
+export const pool = createPostgresPool(process.env.SKILLSWAP_POSTGRES_URL, process.env.SKILLSWAP_POSTGRES_CA);
+
+export async function rows(sql, params = [], db = pool) {
+  let position = 0;
+  const statement = sql.replace(/'(?:''|[^'])*'|\?/g, token =>
+    token === "?" ? `$${++position}` : token);
+  const result = await db.query(statement, params);
+  if (result.command === "SELECT") return result.rows;
+  return { affectedRows: result.rowCount, insertId: result.rows[0]?.id };
+}
 export class Problem extends Error {
   constructor(message, status = 400) {
     super(message);
@@ -28,15 +25,15 @@ export function requireThat(condition, message, status = 400) {
   if (!condition) throw new Problem(message, status);
 }
 export async function transaction(fn) {
-  const c = await pool.getConnection();
+  const c = await pool.connect();
   try {
-    await c.query("SET time_zone = '+00:00'");
-    await c.beginTransaction();
+    
+    await c.query("BEGIN");
     const result = await fn(c);
-    await c.commit();
+    await c.query("COMMIT");
     return result;
   } catch (e) {
-    await c.rollback();
+    await c.query("ROLLBACK");
     throw e;
   } finally {
     c.release();

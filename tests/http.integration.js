@@ -165,7 +165,7 @@ try {
   const bulk=await teacher.call('/admin/skills/bulk',{items:[{user_id:teacher.id,name:'HTTP test '+tag,category:'Technology',level:'Advanced',mode:'Online',description:'Updated through the bulk admin skill editor.'}]});
   assert.equal(bulk.status,200,JSON.stringify(bulk));
   assert.equal((await teacher.call('/admin/logs')).status,200);
-  await rows("INSERT INTO learning_challenges(user_id,title,due_at) VALUES(?,'HTTP challenge',DATE_ADD(UTC_TIMESTAMP(),INTERVAL 72 HOUR))",[learner.id]);
+  await rows("INSERT INTO learning_challenges(user_id,title,due_at) VALUES(?,'HTTP challenge',(CURRENT_TIMESTAMP + make_interval(hours => 72)))",[learner.id]);
   const ch=(await learner.call('/challenges')).data.challenge;
   const video={mime:'video/mp4',data:Buffer.concat([Buffer.from([0,0,0,24]),Buffer.from('ftypisom0000000000000000')]).toString('base64')};
   assert.equal((await outsider.call(`/challenges/${ch.id}/submit`,video)).status,404);
@@ -174,7 +174,7 @@ try {
   assert.equal((await learner.call('/challenges')).data.challenge.status,'SUBMITTED');
   assert.equal((await learner.call(`/admin/challenges/${ch.id}/review`,{decision:'APPROVE',note:'Not an admin'})).status,403);
   assert.equal((await teacher.call(`/admin/challenges/${ch.id}/review`,{decision:'EXTEND',note:'Another attempt allowed'})).status,200);
-  await rows("UPDATE learning_challenges SET due_at=DATE_SUB(UTC_TIMESTAMP(),INTERVAL 1 SECOND) WHERE id=?",[ch.id]);
+  await rows("UPDATE learning_challenges SET due_at=(CURRENT_TIMESTAMP - make_interval(secs => 1)) WHERE id=?",[ch.id]);
   assert.equal((await learner.call('/offers')).status,423);
   assert.equal((await learner.call(`/challenges/${ch.id}/submit`,video)).status,200);
   assert.equal((await learner.call('/challenges')).data.challenge.status,'OVERDUE');
@@ -229,7 +229,7 @@ try {
       }[table];
       await rows(`DELETE FROM ${table} WHERE ${key} IN (${marks})`, people);
     }
-    await rows(`DELETE v FROM challenge_videos v JOIN learning_challenges c ON c.id=v.challenge_id WHERE c.user_id IN (${marks})`,people);
+    await rows(`DELETE FROM challenge_videos v USING learning_challenges c WHERE c.id=v.challenge_id AND c.user_id IN (${marks})`,people);
     await rows(`DELETE FROM learning_challenges WHERE user_id IN (${marks})`,people);
     await rows(`DELETE FROM users WHERE id IN (${marks})`, people);
   }

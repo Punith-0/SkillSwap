@@ -58,7 +58,7 @@ community.get('/media/:id',async(req,res)=>{
 });
 community.get('/recommendations',async(req,res)=>{
  const [u]=await rows('SELECT * FROM users WHERE id=?',[req.session.user_id]);
- const offers=await rows(`SELECT o.*,sk.name,sk.category,u.display_name,u.department,u.college,u.is_demo,MIN(a.start_at) AS next_slot,(SELECT id FROM profile_media WHERE user_id=u.id AND kind='avatar' LIMIT 1) AS avatar FROM offers o JOIN skills sk ON sk.id=o.skill_id JOIN users u ON u.id=o.teacher_id JOIN availability_slots a ON a.offer_id=o.id AND a.status='AVAILABLE' AND a.start_at>UTC_TIMESTAMP() WHERE o.active=1 AND u.active=1 AND o.teacher_id<>? GROUP BY o.id,sk.name,sk.category,u.id ORDER BY next_slot LIMIT 300`,[u.id]);
+ const offers=await rows(`SELECT o.*,sk.name,sk.category,u.display_name,u.department,u.college,u.is_demo,MIN(a.start_at) AS next_slot,(SELECT id FROM profile_media WHERE user_id=u.id AND kind='avatar' LIMIT 1) AS avatar FROM offers o JOIN skills sk ON sk.id=o.skill_id JOIN users u ON u.id=o.teacher_id JOIN availability_slots a ON a.offer_id=o.id AND a.status='AVAILABLE' AND a.start_at>CURRENT_TIMESTAMP WHERE o.active=1 AND u.active=1 AND o.teacher_id<>? GROUP BY o.id,sk.name,sk.category,u.id ORDER BY next_slot LIMIT 300`,[u.id]);
  const terms=(u.interests+' '+u.learning_goals).toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(t=>t.length>2);
  res.json(offers.map(o=>{const text=(o.name+' '+o.category+' '+o.description).toLowerCase();const matches=[...new Set(terms.filter(t=>text.includes(t)))];const reasons=[];let score=matches.length*5;if(matches.length)reasons.push('Matches '+matches.slice(0,3).join(', '));if(o.department.toLowerCase()===u.department.toLowerCase()){score+=3;reasons.push('Your stream');}if(o.college===u.college){score+=2;reasons.push('Your college');}if(o.mode===u.preferred_mode){score+=2;reasons.push('Preferred '+o.mode.toLowerCase()+' format');}return {...o,score,reasons:reasons.length?reasons:['Explore something new']};}).sort((a,b)=>b.score-a.score).slice(0,6));
 });
@@ -66,9 +66,9 @@ const bulkSchema=z.array(z.object({user_id:z.coerce.number().int().positive(),na
 community.post('/admin/skills/bulk',administrator,async(req,res)=>{
  const items=bulkSchema.parse(req.body.items);
  await transaction(async c=>{await lockUsers(c,items.map(i=>i.user_id));for(const d of items){
- await rows('INSERT IGNORE INTO skills(name,category) VALUES(?,?)',[d.name,d.category],c);
+ await rows('INSERT INTO skills(name,category) VALUES(?,?) ON CONFLICT DO NOTHING',[d.name,d.category],c);
  const [s]=await rows('SELECT id FROM skills WHERE name=?',[d.name],c);
- await rows('INSERT INTO offers(teacher_id,skill_id,level,mode,description) VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE level=VALUES(level),mode=VALUES(mode),description=VALUES(description)',[d.user_id,s.id,d.level,d.mode,d.description],c);
+ await rows('INSERT INTO offers(teacher_id,skill_id,level,mode,description) VALUES(?,?,?,?,?) ON CONFLICT (teacher_id,skill_id) DO UPDATE SET level=EXCLUDED.level,mode=EXCLUDED.mode,description=EXCLUDED.description RETURNING id',[d.user_id,s.id,d.level,d.mode,d.description],c);
  }await rows("INSERT INTO audit_events(actor_id,action,entity_type,details) VALUES(?,'skills.bulk','offer',?)",[req.session.user_id,JSON.stringify({count:items.length,user_ids:[...new Set(items.map(i=>i.user_id))]})],c);});
  res.json({ok:true,count:items.length});
 });
@@ -102,7 +102,7 @@ community.post('/admin/demo-import',administrator,async(req,res)=>{
    if(uid){
     await rows('UPDATE users SET display_name=?,department=?,age=?,college=?,study_year=?,interests=?,learning_goals=?,preferred_mode=?,onboarded=1,active=1 WHERE id=?',[d.display_name,d.department,d.age,d.college,d.study_year,d.interests,d.learning_goals,d.preferred_mode,uid],c);
    }else{
-    const account=await rows("INSERT INTO users(email,display_name,department,role,age,college,study_year,interests,learning_goals,preferred_mode,onboarded,is_demo) VALUES(?,?,?,'student',?,?,?,?,?,?,1,1)",[email,d.display_name,d.department,d.age,d.college,d.study_year,d.interests,d.learning_goals,d.preferred_mode],c);
+    const account=await rows("INSERT INTO users(email,display_name,department,role,age,college,study_year,interests,learning_goals,preferred_mode,onboarded,is_demo) VALUES(?,?,?,'student',?,?,?,?,?,?,1,1) RETURNING id",[email,d.display_name,d.department,d.age,d.college,d.study_year,d.interests,d.learning_goals,d.preferred_mode],c);
     uid=account.insertId;
     await rows('INSERT INTO wallets(user_id,balance,held_balance) VALUES(?,?,0)',[uid,d.scenario==='zero_credits_task'?0:3],c);
     if(d.scenario!=='zero_credits_task')await rows("INSERT INTO credit_transfers(payee_id,amount,type,idempotency_key) VALUES(?,3,'GRANT',?)",[uid,`starter:${uid}`],c);
@@ -110,11 +110,11 @@ community.post('/admin/demo-import',administrator,async(req,res)=>{
    if(d.scenario==='zero_credits_task'){
     // This is an explicit local QA scenario, so represent the task directly
     // without fabricating a session or credit transfer.
-    await rows('INSERT INTO learning_challenges(user_id,title,due_at,status) VALUES(?,?,DATE_ADD(UTC_TIMESTAMP(),INTERVAL 72 HOUR),\'OPEN\') ON DUPLICATE KEY UPDATE title=VALUES(title),due_at=VALUES(due_at),status=\'OPEN\'', [uid,'QA task: share one useful idea in a 60–120 second teaching video'],c);
+    await rows('INSERT INTO learning_challenges(user_id,title,due_at,status) VALUES(?,?,(CURRENT_TIMESTAMP + make_interval(hours => 72)),\'OPEN\') ON CONFLICT (user_id) DO UPDATE SET title=EXCLUDED.title,due_at=EXCLUDED.due_at,status=\'OPEN\'', [uid,'QA task: share one useful idea in a 60–120 second teaching video'],c);
    }
-   await rows('INSERT IGNORE INTO skills(name,category) VALUES(?,?)',[d.skill,d.category],c);
+   await rows('INSERT INTO skills(name,category) VALUES(?,?) ON CONFLICT DO NOTHING',[d.skill,d.category],c);
    const [sk]=await rows('SELECT id FROM skills WHERE name=?',[d.skill],c);
-   await rows('INSERT INTO offers(teacher_id,skill_id,level,mode,description) VALUES(?,?,?,?,?) ON DUPLICATE KEY UPDATE level=VALUES(level),mode=VALUES(mode),description=VALUES(description),active=1',[uid,sk.id,d.level,d.mode,d.description],c);
+   await rows('INSERT INTO offers(teacher_id,skill_id,level,mode,description) VALUES(?,?,?,?,?) ON CONFLICT (teacher_id,skill_id) DO UPDATE SET level=EXCLUDED.level,mode=EXCLUDED.mode,description=EXCLUDED.description,active=1 RETURNING id',[uid,sk.id,d.level,d.mode,d.description],c);
    const [offer]=await rows('SELECT id FROM offers WHERE teacher_id=? AND skill_id=?',[uid,sk.id],c);
    const start=new Date(d.slot_at).toISOString().slice(0,19).replace('T',' ');
    const end=new Date(new Date(d.slot_at).getTime()+3600000).toISOString().slice(0,19).replace('T',' ');
