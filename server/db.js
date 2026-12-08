@@ -27,7 +27,6 @@ export function requireThat(condition, message, status = 400) {
 export async function transaction(fn) {
   const c = await pool.connect();
   try {
-    
     await c.query("BEGIN");
     const result = await fn(c);
     await c.query("COMMIT");
